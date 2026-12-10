@@ -27458,7 +27458,7 @@ div:has(> .sidebar.collapsed) .vi-page-title {
     return btnHtml('sync', 'ndt-sync-line');
   }
   function lineRow(c, conf, id) {
-    var badge = '<span class="ndd-t ' + TYPE[c.t][1] + '">' + TYPE[c.t][0] + '</span>';
+    var badge = '<span class="ndd-t ' + TYPE[c.t][1] + '">' + typeLabel(c) + '</span>';
     var desc = esc(c.desc);
     var amt;
     if (c.t === 'amount') amt = cur(fmt(c.from)) + '<span class="ndt-arrow">→</span>' + nw(fmt(c.to) + ' USD');
@@ -27718,6 +27718,7 @@ div:has(> .sidebar.collapsed) .vi-page-title {
     '.nds-tab{display:inline-flex;align-items:center;gap:6px;background:none;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;padding:10px 0;font-size:13px;font-weight:500;color:#64748b;cursor:pointer}' +
     '.nds-tab,.nds-tab:focus,.nds-tab:focus-visible,.nds-tab:active,.nds-tab:hover{outline:none !important;box-shadow:none !important;border-radius:0 !important;transition:color .15s !important;border-top:0 !important;border-left:0 !important;border-right:0 !important}' +
     '.nds-tab:not(.is-active),.nds-tab:not(.is-active):hover{border-bottom-color:transparent !important}' +
+    '.nds-tabs__action{margin-left:auto;display:flex;align-items:center}.nds-tabs__action .nds-regen{margin-left:0}' +
     '.nds-tab:hover{color:#334155}.nds-tab.is-active{color:#702de7;border-bottom-color:#702de7;font-weight:600}' +
     '.nds-tab__count{min-width:20px;padding:1px 7px;border-radius:10px;background:#f1f5f9;color:#475569;font-size:11px;font-weight:600;text-align:center}' +
     '.nds-tab.is-active .nds-tab__count{background:#ede9fe;color:#702de7}' +
@@ -27843,6 +27844,11 @@ div:has(> .sidebar.collapsed) .vi-page-title {
     'response': ['CONFIRMED', 'ndd-t--confirmed'],
     'launched': ['LAUNCHED', 'ndd-t--launched']
   };
+  /* A submitted confirmation is tagged by who answered: Vendor Response or Internal Response */
+  function typeLabel(c) {
+    if (c.t === 'response') return c.src === 'Internal confirmation' ? 'INTERNAL RESPONSE' : 'VENDOR RESPONSE';
+    return TYPE[c.t][0];
+  }
   var SRCCOLOR = {
     'Unapproved invoice': SRC['Unapproved Invoices'], 'Late invoice': SRC['Late Invoices'],
     'Vendor confirmation': ['#ede9fe', '#5b21b6'], 'Internal confirmation': ['#ede9fe', '#5b21b6']
@@ -28039,7 +28045,7 @@ div:has(> .sidebar.collapsed) .vi-page-title {
     closeConfirm();
     var tr = tbody.querySelector('tr[data-row-id="' + id + '"]');
     var v = tr && tr.querySelector('.ai-accruals-table-vendor-name');
-    var name = v ? v.textContent.trim() : 'this vendor';
+    var name = o.name || (v ? v.textContent.trim() : 'this vendor');
     var wrap = document.createElement('div');
     wrap.innerHTML =
       '<div class="ant-popover css-1odpy5d ant-popconfirm ai-accruals-regenerate-popconfirm ant-popover-placement-bottomRight ndc-pop">' +
@@ -28139,7 +28145,7 @@ div:has(> .sidebar.collapsed) .vi-page-title {
   /* ---- Shared by the summary and the line pop-up: one sentence per change ---- */
   function itemHtml(c, syncedMark) {
     var col = SRCCOLOR[c.src] || ['#e2e8f0', '#334155'];
-    return '<span class="ndd-t ' + TYPE[c.t][1] + '">' + TYPE[c.t][0] + '</span>' +
+    return '<span class="ndd-t ' + TYPE[c.t][1] + '">' + typeLabel(c) + '</span>' +
       '<div class="ndd-body"><p class="ndd-text">' + sentence(c) + '</p>' + (c.fields ? fieldList(c.fields) : '') +
       '<div class="ndd-meta"><span class="nds-group__tag" style="background:' + col[0] + ';color:' + col[1] + '">' + c.src + '</span>' +
       (syncedMark ? '<span class="ndd-synced">' + CHECK + 'Synced</span>' : '') + '</div></div>';
@@ -28191,8 +28197,46 @@ div:has(> .sidebar.collapsed) .vi-page-title {
       b.addEventListener('click', function () { active = k; render(); });
       tabs.appendChild(b);
     });
+    var tabAction = document.createElement('span');
+    tabAction.className = 'nds-tabs__action';
+    tabs.appendChild(tabAction);
     var header = root.querySelector('.analysis-new-data-modal__header');
     header.parentNode.insertBefore(tabs, header.nextSibling);
+
+    /* Sync all: every vendor still open in Needs syncing, one confirmation, each runs like its own Sync */
+    var syncAllBusy = false;
+    function syncAllTargets() {
+      return dVendors('sync').map(function (tr) { return tr.dataset.rowId; })
+        .filter(function (id) { return !isDone(id, 'sync') && !REGEN[id]; });
+    }
+    function paintSyncAll() {
+      tabAction.innerHTML = '';
+      if (active !== 'sync') return;
+      var ids = syncAllTargets();
+      if (!ids.length && !syncAllBusy) return;
+      tabAction.innerHTML = '<button type="button" class="ant-btn css-1odpy5d ' + KIND.sync.btnClass + ' nds-regen nds-sync-all"' + (syncAllBusy ? ' disabled' : '') + '>' +
+        (syncAllBusy ? '<span class="nds-spin">⟳</span><span>Syncing all…</span>' : '<span class="ant-btn-icon">' + KIND.sync.icon + '</span><span>Sync all</span>') + '</button>';
+      if (syncAllBusy) return;
+      var b = tabAction.querySelector('button');
+      b.addEventListener('click', function () {
+        var lines = 0;
+        ids.forEach(function (id) { lines += CHANGES[id].filter(function (c) { return isCoa(c) && !c.synced; }).length; });
+        confirmAction(b, ids[0], {
+          title: 'Sync all COA changes?',
+          before: 'This will update the COA on ' + lines + ' line' + (lines === 1 ? '' : 's') + ' for ',
+          name: ids.length + ' vendor' + (ids.length === 1 ? '' : 's'),
+          after: ' without regenerating the accruals.',
+          btn: 'Sync all', icon: SYNC.replace('width="12" height="12"', 'width="14" height="14"')
+        }, function () {
+          syncAllBusy = true;
+          var left = ids.length;
+          ids.forEach(function (id) {
+            runRegen(id, function () { left--; if (!left) syncAllBusy = false; render(); }, 'sync');
+          });
+          render();
+        });
+      });
+    }
 
     var ALERT = {
       regen: 'These changes can affect the accrual amount. Regenerate runs the AI again for the vendor and also syncs any COA changes.',
@@ -28211,6 +28255,7 @@ div:has(> .sidebar.collapsed) .vi-page-title {
       var left = lines().filter(function (tr) { return CHANGES[tr.dataset.rowId] && vendorLeft(tr.dataset.rowId); }).length;
       root.querySelector('.analysis-new-data-modal__title').textContent = left + ' vendor' + (left === 1 ? '' : 's') + ' with new data';
       root.querySelector('.analysis-new-data-modal__alert span:last-child').textContent = ALERT[active];
+      paintSyncAll();
     }
 
     function render() {
@@ -28262,6 +28307,11 @@ div:has(> .sidebar.collapsed) .vi-page-title {
           var label = kind === 'sync' && DDONE.regen[id] && !coaSynced(id) ? 'Synced by Regenerate' : K.done;
           action.innerHTML = '<span class="nds-regen-done">' + CHECK + label + '</span>';
           grp.classList.add('ndd-group--done');
+          return;
+        }
+        if (REGEN[id] && REGEN[id].kind === kind) {
+          action.innerHTML = '<button type="button" class="ant-btn css-1odpy5d ' + K.btnClass + ' nds-regen" disabled>' +
+            '<span class="nds-spin">⟳</span><span>' + K.busy + '</span></button>';
           return;
         }
         action.innerHTML = '<button type="button" class="ant-btn css-1odpy5d ' + K.btnClass + ' nds-regen">' +
@@ -28328,7 +28378,7 @@ div:has(> .sidebar.collapsed) .vi-page-title {
     '.ndt-head-action .ndd-tip::after{bottom:auto;top:calc(100% + 8px)}' +
     '.ndd-item{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-bottom:1px solid #f1f5f9}' +
     '.ndd-item:last-child{border-bottom:0}' +
-    '.ndd-t{flex-shrink:0;width:104px;text-align:center;padding:2px 6px;border-radius:7px;font-size:9px;font-weight:700;letter-spacing:.04em;line-height:1.5;margin-top:2px}' +
+    '.ndd-t{flex-shrink:0;width:120px;white-space:nowrap;text-align:center;padding:2px 6px;border-radius:7px;font-size:9px;font-weight:700;letter-spacing:.04em;line-height:1.5;margin-top:2px}' +
     '.ndd-t--new{background:#eef2ff;color:#4f39f6}.ndd-t--amount{background:#fef3c6;color:#bb4d00}.ndd-t--coa{background:#e0f2fe;color:#0369a1}' +
     '.ndd-t--deleted{background:#fee2e2;color:#b91c1c}.ndd-t--confirmed{background:#dcfce7;color:#166534}.ndd-t--launched{background:#ede9fe;color:#5b21b6}' +
     '.ndd-body{flex:1;min-width:0}' +
